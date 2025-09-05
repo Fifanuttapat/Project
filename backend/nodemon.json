@@ -1,0 +1,15 @@
+{
+  "watch": ["src"],
+  "ext": "js,mjs,json",
+  "ignore": [
+    "uploads/**",
+    "*.zip",
+    "*.log",
+    "node_modules/**",
+    "prisma/**",
+    ".env",
+    "export-worker.log",
+    "delete-worker.log"
+  ],
+  "exec": "node --enable-source-maps ./src/server.js"
+}

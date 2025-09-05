@@ -1,0 +1,435 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider          = "postgresql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+model User {
+  id                      Int                      @id @default(autoincrement())
+  email                   String                   @unique
+  passwordHash            String
+  name                    String?
+  role                    Role                     @default(OWNER)
+  tokenVersion            Int                      @default(0)
+  memberCode              String                   @unique @default(dbgenerated("to_char(floor(random()*1000000), 'FM000000')")) @db.VarChar(6)
+  emailVerifiedAt         DateTime?
+  deletedAt               DateTime?
+  deletionReason          String?
+  deletionScheduledAt     DateTime?
+  status                  UserStatus               @default(ACTIVE)
+  mfaEnabledAt            DateTime?
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+
+  // Relations
+  accountDeletion         AccountDeletion?
+  accountDeletionTokens   AccountDeletionToken[]
+  auditLogs               AuditLog[]               @relation("AuditActor")
+  auditTargetLogs         AuditLog[]               @relation("AuditTarget")
+  dataExportRequests      DataExportRequest[]
+  emailVerificationTokens EmailVerificationToken[]
+  mediaAssets             MediaAsset[]
+  mfaBackupCodes          MfaBackupCode[]
+  mfaChallenges           MfaChallenge[]
+  mfaTotpSecret           MfaTotpSecret?
+  owner                   Owner?                   @relation("UserOwner")
+  passwordResetTokens     PasswordResetToken[]
+  pets                    Pet[]
+  sessions                Session[]
+  settings                UserSettings?
+
+  @@index([status], map: "user_status_idx")
+  @@index([deletionScheduledAt])
+}
+
+model Owner {
+  id          Int        @id @default(autoincrement())
+  userId      Int        @unique
+  displayName String?
+  phone       String?
+  bio         String?
+  lat         Float?
+  lon         Float?
+  preferences Json?
+  ownerCode   String     @unique @default(dbgenerated("to_char(floor(random()*1000000), 'FM000000')")) @db.VarChar(6)
+  geo         Unsupported("geography")?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  user        User       @relation("UserOwner", fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Session {
+  id               Int       @id @default(autoincrement())
+  userId           Int
+  refreshTokenHash String
+  rtJti            String    @default(uuid()) @unique
+  compromised      Boolean   @default(false)
+  deviceId         String?
+  userAgent        String?
+  ip               String?   @db.Inet
+  rotatedAt        DateTime?
+  revokedAt        DateTime?
+  expiresAt        DateTime
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([deviceId])
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model EmailVerificationToken {
+  id        String    @id @default(cuid())
+  userId    Int
+  tokenHash String    @unique @db.VarChar(64)
+  expiresAt DateTime
+  usedAt    DateTime?
+  ip        String?   @db.Inet
+  userAgent String?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model UserSettings {
+  id                  Int               @id @default(autoincrement())
+  userId              Int               @unique
+  allowMessagesFrom   MessagePermission @default(MATCHES)
+  maxDistanceKm       Int               @default(50)
+  showAge             Boolean           @default(true)
+  showDistance        Boolean           @default(true)
+  allowDataExport     Boolean           @default(true)
+  discoverable        Boolean           @default(true)
+  locationFuzzMeters  Int               @default(3000)
+  profileVisibility   Visibility        @default(EVERYONE)
+  shareApproxLocation Boolean           @default(true)
+  showOnlineStatus    Boolean           @default(true)
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  user                User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Pet {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  name      String
+  species   String
+  breed     String?
+  gender    PetGender?
+  birthdate DateTime?
+  bio       String?
+  avatarUrl String?
+  petCode   String?   @unique @db.Char(6)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+  @@index([userId])
+  @@index([userId, name])
+}
+
+model AuditLog {
+  id           Int           @id @default(autoincrement())
+  createdAt    DateTime      @default(now())
+  ts           DateTime      @default(now())
+  actorType    ActorType
+  actorUserId  Int?
+  targetUserId Int?
+  sessionId    String?
+  deviceId     String?
+  ip           String?       @db.Inet
+  userAgent    String?
+  action       AuditAction
+  status       AuditStatus   @default(SUCCESS)
+  severity     AuditSeverity @default(LOW)
+  message      String?       @db.Text
+  resourceType String?
+  resourceId   String?
+  reqId        String?
+  meta         Json?
+  prevHash     String?       @db.VarChar(128)
+  hash         String        @db.VarChar(128)
+
+  actorUser    User?         @relation("AuditActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  targetUser   User?         @relation("AuditTarget", fields: [targetUserId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([actorUserId, createdAt])
+  @@index([targetUserId, createdAt])
+  @@index([action, createdAt])
+  @@index([resourceType, resourceId])
+  @@index([reqId])
+  @@index([meta], type: Gin, map: "AuditLog_meta_idx")
+}
+
+model AuditRoot {
+  id         Int      @id @default(autoincrement())
+  day        DateTime @unique
+  firstLogId Int?
+  lastLogId  Int?
+  rootHash   String   @db.VarChar(128)
+  createdAt  DateTime @default(now())
+}
+
+model MediaAsset {
+  id            Int               @id @default(autoincrement())
+  userId        Int
+  bucket        String
+  key           String
+  region        String?
+  mimeType      String
+  sizeBytes     Int?
+  sha256        String?           @db.VarChar(64)
+  width         Int?
+  height        Int?
+  exifStripped  Boolean           @default(true)
+  scanStatus    MalwareScanStatus @default(PENDING)
+  scanSignature String?
+  quarantinedAt DateTime?
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([bucket, key], map: "MediaAsset_bucket_key_unique")
+  @@index([userId])
+  @@index([sha256])
+  @@index([scanStatus])
+  @@index([createdAt])
+  @@index([userId, createdAt])
+}
+
+model AccountDeletionToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  tokenHash String   @db.VarChar(64)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@index([tokenHash])
+}
+
+model MfaTotpSecret {
+  id               Int      @id @default(autoincrement())
+  userId           Int      @unique
+  secretEnc        String?
+  verifiedAt       DateTime?
+  secretPendingEnc String?
+  pendingCreatedAt DateTime?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  user             User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model MfaBackupCode {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+  @@unique([userId, codeHash])
+}
+
+model MfaChallenge {
+  id        String     @id @default(cuid())
+  userId    Int
+  purpose   MfaPurpose @default(LOGIN)
+  deviceId  String?
+  ip        String?    @db.Inet
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime   @default(now())
+
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model PasswordResetToken {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  tokenHash String   @unique @db.VarChar(64)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model DataExportRequest {
+  id           Int          @id @default(autoincrement())
+  userId       Int
+  status       ExportStatus @default(PENDING)
+  storageKey   String?
+  sizeBytes    Int?
+  requestedAt  DateTime     @default(now())
+  processedAt  DateTime?
+  expiresAt    DateTime?
+  tokenHash    String?      @db.VarChar(64)
+  attempts     Int          @default(0)
+  errorMessage String?
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([expiresAt])
+  @@index([tokenHash])
+}
+
+model AccountDeletion {
+  id               Int            @id @default(autoincrement())
+  userId           Int            @unique
+  status           DeletionStatus @default(REQUESTED)
+  mode             String
+  reason           String?
+  requestedAt      DateTime       @default(now())
+  confirmedAt      DateTime?
+  graceEndsAt      DateTime?
+  confirmTokenHash String?        @db.VarChar(64)
+  tokenExpiresAt   DateTime?
+
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status])
+  @@index([graceEndsAt])
+  @@index([tokenExpiresAt])
+}
+
+// Spatial reference sys table (PostGIS)
+model spatial_ref_sys {
+  srid      Int     @id
+  auth_name String? @db.VarChar(256)
+  auth_srid Int?
+  srtext    String? @db.VarChar(2048)
+  proj4text String? @db.VarChar(2048)
+}
+
+// Enums
+enum Role {
+  OWNER
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  PENDING_DELETE
+  DELETED
+}
+
+enum PetGender {
+  MALE
+  FEMALE
+  UNKNOWN
+}
+
+enum Visibility {
+  EVERYONE
+  MATCHES
+  NOBODY
+}
+
+enum MessagePermission {
+  EVERYONE
+  MATCHES
+  NOBODY
+}
+
+enum MfaPurpose {
+  LOGIN
+  STEP_UP
+}
+
+enum ExportStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+  EXPIRED
+  CANCELED
+}
+
+enum DeletionStatus {
+  REQUESTED
+  CONFIRMED
+  SCHEDULED
+  CANCELED
+  COMPLETED
+}
+
+enum AuditAction {
+  AUTH_LOGIN
+  AUTH_LOGIN_FAIL
+  AUTH_LOGOUT
+  AUTH_REFRESH
+  AUTH_MFA_ENROLL
+  AUTH_MFA_VERIFY
+  USER_UPDATE_PROFILE
+  USER_CHANGE_PASSWORD
+  USER_CHANGE_EMAIL
+  USER_SETTINGS_UPDATE
+  DATA_EXPORT_REQUEST
+  DATA_EXPORT_READY
+  DATA_EXPORT_DOWNLOAD
+  ACCOUNT_DELETE_SCHEDULE
+  ACCOUNT_DELETE_CANCEL
+  ACCOUNT_DELETE_EXECUTE
+  MEDIA_UPLOAD_START
+  MEDIA_UPLOAD_VIRUS_BLOCK
+  MEDIA_UPLOAD_COMPLETE
+  REPORT_SUBMIT
+  BLOCK_USER
+  ADMIN_ACTION
+}
+
+enum AuditStatus {
+  SUCCESS
+  FAILURE
+  DENY
+}
+
+enum AuditSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum ActorType {
+  USER
+  SYSTEM
+}
+
+enum MalwareScanStatus {
+  PENDING
+  CLEAN
+  INFECTED
+  ERROR
+}

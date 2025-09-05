@@ -1,0 +1,160 @@
+services:
+  db:
+    image: postgis/postgis:15-3.4
+    environment:
+      POSTGRES_USER: myuser
+      POSTGRES_PASSWORD: mypassword
+      POSTGRES_DB: testdb
+      TZ: Asia/Bangkok
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+
+  pgadmin:
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "True"
+      TZ: Asia/Bangkok
+    ports:
+      - "5051:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  pgadmin_tls:
+    image: dpage/pgadmin4
+    profiles: ["pgadmin-tls"]
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_ENABLE_TLS: "True"
+      PGADMIN_LISTEN_PORT: "443"
+      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "True"
+      TZ: Asia/Bangkok
+    ports:
+      - "5050:443"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./pgadmin-certs:/certs:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+    container_name: project-api
+    env_file:
+      - ./backend/.env.docker
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Bangkok
+      - PORT=3001
+      - REDIS_URL=redis://redis:6379
+      - SOCKET_REDIS_URL=redis://redis:6379
+    ports:
+      - "3001:3001"
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  audit_api:
+    build:
+      context: ./backend
+    container_name: project-audit-api
+    command: node --enable-source-maps ./src/audit/server.js
+    env_file:
+      - ./backend/.env.docker
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Bangkok
+      - AUDIT_PORT=3011
+      - REDIS_URL=redis://redis:6379
+      - AUDIT_DATABASE_URL=postgresql://myuser:mypassword@db:5432/testdb?schema=public
+    ports:
+      - "3012:3011"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3011/health || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  audit_worker:
+    build:
+      context: ./backend
+    container_name: project-audit-worker
+    command: node --enable-source-maps ./src/audit/worker.js
+    env_file:
+      - ./backend/.env.docker
+    environment:
+      - NODE_ENV=production
+      - TZ=Asia/Bangkok
+      - REDIS_URL=redis://redis:6379
+      - AUDIT_DATABASE_URL=postgresql://myuser:mypassword@db:5432/testdb?schema=public
+      - AUDIT_QUEUE_NAME=audit
+      - AUDIT_WORKER_CONCURRENCY=5
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: project-caddy
+    depends_on:
+      api:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  pgadmin_data:
+  uploads_data:
+  caddy_data:
+  caddy_config:
+  redis_data:

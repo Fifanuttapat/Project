@@ -1,0 +1,150 @@
+﻿services:
+  db:
+    image: postgis/postgis:15-3.4
+    environment:
+      POSTGRES_USER: myuser
+      POSTGRES_PASSWORD: mypassword
+      POSTGRES_DB: testdb
+      TZ: Asia/Bangkok
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6380:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -h 127.0.0.1 ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  pgadmin:
+    image: dpage/pgadmin4
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@example.com
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_WTF_CSRF_ENABLED: "False"
+      PGADMIN_CONFIG_WTF_CSRF_CHECK_DEFAULT: "False"
+      PGADMIN_CONFIG_ENHANCED_COOKIE_PROTECTION: "False"
+      PGADMIN_CONFIG_SESSION_COOKIE_SAMESITE: "'Lax'"   # ✅ ต้องเป็นสตริงในสตริง
+      PGADMIN_CONFIG_SESSION_COOKIE_SECURE: "False"
+      TZ: Asia/Bangkok
+    ports:
+      - "5050:80"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/login || exit 1"] # ✅ ใช้ 127.0.0.1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+    container_name: project-api
+    command: node --enable-source-maps ./src/server.js
+    env_file:
+      - ./.env.docker
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Bangkok
+      REDIS_URL: redis://redis:6379
+      SOCKET_REDIS_URL: redis://redis:6379
+      QUEUE_PREFIX: petmatch
+      AUDIT_QUEUE_NAME: audit
+    ports:
+      - "3002:3001"
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3001/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  audit_api:
+    build:
+      context: .
+    container_name: project-audit-api
+    command: node --enable-source-maps ./src/audit/server.js
+    env_file:
+      - ./.env.docker
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Bangkok
+      AUDIT_PORT: "3011"
+      REDIS_URL: redis://redis:6379
+      AUDIT_DATABASE_URL: postgresql://myuser:mypassword@db:5432/testdb?schema=public
+      AUDIT_ADMIN_SECRET: devsecret123
+      QUEUE_PREFIX: petmatch
+      AUDIT_QUEUE_NAME: audit
+    ports:
+      - "3012:3011"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3011/health || exit 1"] # ✅ เปลี่ยนเป็น 127.0.0.1
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  audit_worker:
+    build:
+      context: .
+    container_name: project-audit-worker
+    command: node --enable-source-maps ./src/audit/worker.js
+    env_file:
+      - ./.env.docker
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Bangkok
+      REDIS_URL: redis://redis:6379
+      AUDIT_DATABASE_URL: postgresql://myuser:mypassword@db:5432/testdb?schema=public
+      AUDIT_QUEUE_NAME: audit
+      QUEUE_PREFIX: petmatch
+      AUDIT_WORKER_CONCURRENCY: "5"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  pgadmin_data:
+  uploads_data:
+  redis_data:

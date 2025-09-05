@@ -1,0 +1,60 @@
+# Caddyfile (วางไว้โฟลเดอร์เดียวกับ docker-compose.yml)
+
+# --- HTTP-only สำหรับทดสอบพอร์ต/ไฟร์วอลล์ + Cloudflare quick tunnel ---
+http://*.trycloudflare.com, http://api.49-228-101-239.sslip.io, http://localhost, http://127.0.0.1 {
+	encode zstd gzip
+
+	# Security headers (สำหรับ HTTP) + ลบ HSTS ที่แอปส่งมา
+	header {
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		X-Frame-Options "SAMEORIGIN"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "cross-origin"
+		-Strict-Transport-Security
+		-Server
+	}
+
+	# ===== Test endpoint: มองเห็นชัด ๆ บนเบราว์เซอร์ =====
+	@edgeok path /edge-ok
+	header @edgeok Content-Type "text/html; charset=utf-8"
+	respond @edgeok "<!doctype html><meta charset=utf-8><title>Edge OK</title><h1 style='font:600 22px system-ui;margin:24px'>✅ Edge → Cloudflare → Caddy OK</h1>" 200
+
+	# ส่งต่อไปที่ service api:3000 ใน Docker network
+	reverse_proxy http://api:3000 {
+		# ให้แอปเห็นโฮสต์จริง + ไอพีจริงของ client
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+
+		transport http {
+			keepalive 30s
+		}
+	}
+
+	# Access log -> stdout แบบ JSON
+	log {
+		output stdout
+		format json
+	}
+}
+
+# --- เปิดใช้ TLS จริงเมื่อ DNS + Port Forward (80/443) พร้อมแล้ว ---
+# api.49-228-101-239.sslip.io {
+# 	encode zstd gzip
+# 	tls fifaandidear12@gmail.com
+# 	header {
+# 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+# 		X-Content-Type-Options "nosniff"
+# 		Referrer-Policy "no-referrer"
+# 		X-Frame-Options "SAMEORIGIN"
+# 		Cross-Origin-Opener-Policy "same-origin"
+# 		Cross-Origin-Resource-Policy "cross-origin"
+# 		-Server
+# 	}
+# 	reverse_proxy http://api:3000 {
+# 		header_up Host {host}
+# 		header_up X-Real-IP {remote_host}
+# 		transport http { keepalive 30s }
+# 	}
+# 	log { output stdout format json }
+# }
